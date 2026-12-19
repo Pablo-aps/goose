@@ -553,6 +553,9 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
   // session must not re-take a lease for a run that already ended.
   const clearActiveRunIds: AcpChatSessionActions['clearActiveRunIds'] = () => {
     for (const [sessionId, entry] of sessionsById) {
+      if (entry.promptCancellationRestoreState) {
+        entry.promptCancellationRestoreState.activeRunId = null;
+      }
       if (entry.activeRunId === null) {
         continue;
       }
