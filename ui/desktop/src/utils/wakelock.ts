@@ -14,8 +14,7 @@
  * (recipes, subagents), so the old 15-minute cap would cut protection short.
  * The leak cases that cap guarded against are covered structurally in main:
  * the blocker is released on run end, window close, app quit, renderer crash
- * and reload. A run parked behind a permission prompt therefore keeps the
- * machine awake until it settles, which is what the setting promises.
+ * and reload. Runs release their lease while waiting for user input.
  */
 
 type ReleaseWakelock = () => void;

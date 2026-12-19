@@ -19,7 +19,7 @@ import type { AcpPermissionRequest } from '../permissionRequestTypes';
 import { resetRunWakelockForTests } from '../runWakelock';
 import { resetWakelockForTests } from '../../utils/wakelock';
 import { acpChatSessionController } from '../chatSessionController';
-import { acpPromptSession } from '../prompt';
+import { acpCancelPrompt, acpPromptSession } from '../prompt';
 
 vi.mock('../prompt', () => ({
   acpCancelPrompt: vi.fn(),
@@ -714,6 +714,7 @@ describe('acpChatSessionStore', () => {
       acpChatSessionActions.applyAcpSessionNotification(
         activeRunNotification(currentSessionId, 'run-1')
       );
+      expect(window.electron.stopPowerSaveBlocker).not.toHaveBeenCalled();
       acpChatSessionActions.applyElicitationRequest(elicitationRequest(currentSessionId));
       expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(1);
 
@@ -726,6 +727,129 @@ describe('acpChatSessionStore', () => {
       finishPrompt({ stopReason: 'end_turn' });
       await submit;
     }
+    expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])(
+    'releases the local run lease when cancellation settles (waiting: %s)',
+    async (waiting) => {
+      const currentSessionId = sessionId('session-1');
+      resetRunWakelockForTests();
+      resetWakelockForTests();
+      vi.mocked(window.electron.startPowerSaveBlocker).mockClear();
+      vi.mocked(window.electron.stopPowerSaveBlocker).mockClear();
+      vi.mocked(acpCancelPrompt).mockResolvedValueOnce(undefined);
+
+      let finishPrompt!: (value: Awaited<ReturnType<typeof acpPromptSession>>) => void;
+      vi.mocked(acpPromptSession).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishPrompt = resolve;
+          })
+      );
+
+      const submit = acpChatSessionController.submitMessage(
+        currentSessionId,
+        message('message-1', 'Hello'),
+        {
+          getCurrentSnapshot: () => acpChatSessionStore.getSnapshot(currentSessionId),
+          onFinish: vi.fn(),
+        }
+      );
+
+      try {
+        expect(window.electron.startPowerSaveBlocker).toHaveBeenCalledTimes(1);
+        if (waiting) {
+          acpChatSessionActions.applyElicitationRequest(elicitationRequest(currentSessionId));
+        }
+        acpChatSessionController.stop(currentSessionId);
+        expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(waiting ? 1 : 0);
+      } finally {
+        finishPrompt({ stopReason: 'cancelled' });
+        await submit;
+      }
+      expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('releases the local run lease when a prompt fails', async () => {
+    const currentSessionId = sessionId('session-1');
+    resetRunWakelockForTests();
+    resetWakelockForTests();
+    vi.mocked(window.electron.startPowerSaveBlocker).mockClear();
+    vi.mocked(window.electron.stopPowerSaveBlocker).mockClear();
+    vi.mocked(acpPromptSession).mockRejectedValueOnce(new Error('Session not found'));
+
+    await acpChatSessionController.submitMessage(currentSessionId, message('message-1', 'Hello'), {
+      getCurrentSnapshot: () => acpChatSessionStore.getSnapshot(currentSessionId),
+      onFinish: vi.fn(),
+    });
+
+    expect(window.electron.startPowerSaveBlocker).toHaveBeenCalledTimes(1);
+    expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-acquire a disconnected local attempt while its prompt is still settling', async () => {
+    const currentSessionId = sessionId('session-1');
+    resetRunWakelockForTests();
+    resetWakelockForTests();
+    vi.mocked(window.electron.startPowerSaveBlocker).mockClear();
+    vi.mocked(window.electron.stopPowerSaveBlocker).mockClear();
+
+    let finishPrompt!: (value: Awaited<ReturnType<typeof acpPromptSession>>) => void;
+    vi.mocked(acpPromptSession).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishPrompt = resolve;
+        })
+    );
+
+    const submit = acpChatSessionController.submitMessage(
+      currentSessionId,
+      message('message-1', 'Hello'),
+      {
+        getCurrentSnapshot: () => acpChatSessionStore.getSnapshot(currentSessionId),
+        onFinish: vi.fn(),
+      }
+    );
+
+    try {
+      acpChatSessionActions.applyAcpSessionNotification(
+        activeRunNotification(currentSessionId, 'run-1')
+      );
+      expect(window.electron.startPowerSaveBlocker).toHaveBeenCalledTimes(1);
+      acpChatSessionActions.clearActiveRunIds();
+      expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(1);
+      acpChatSessionActions.setSessionMetadata(currentSessionId, session(currentSessionId));
+      expect(window.electron.startPowerSaveBlocker).toHaveBeenCalledTimes(1);
+    } finally {
+      finishPrompt({ stopReason: 'end_turn' });
+      await submit;
+    }
+    expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the blocker while another session is running and only one is waiting for input', () => {
+    const first = sessionId('session-1');
+    const second = sessionId('session-2');
+    resetRunWakelockForTests();
+    resetWakelockForTests();
+    vi.mocked(window.electron.startPowerSaveBlocker).mockClear();
+    vi.mocked(window.electron.stopPowerSaveBlocker).mockClear();
+
+    acpChatSessionActions.applyAcpSessionNotification(activeRunNotification(first, 'run-1'));
+    acpChatSessionActions.applyAcpSessionNotification(activeRunNotification(second, 'run-2'));
+    expect(window.electron.startPowerSaveBlocker).toHaveBeenCalledTimes(1);
+
+    acpChatSessionActions.applyPermissionRequest(permissionRequest(first, 'tool-1'));
+    expect(window.electron.stopPowerSaveBlocker).not.toHaveBeenCalled();
+
+    acpChatSessionActions.applyAcpSessionNotification(activeRunNotification(second, null));
+    expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(1);
+    acpChatSessionActions.resolveUserInputRequest(first, acpPermissionUserInputRequestId('tool-1'));
+    expect(window.electron.startPowerSaveBlocker).toHaveBeenCalledTimes(2);
+
+    acpChatSessionActions.applyAcpSessionNotification(activeRunNotification(first, null));
     expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(2);
   });
 

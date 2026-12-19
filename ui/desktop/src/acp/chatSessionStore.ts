@@ -33,6 +33,8 @@ type SnapshotListener = (snapshot: AcpChatSessionSnapshot) => void;
 
 interface StoreEntry extends AcpChatSessionSnapshot {
   adapter: AcpSessionNotificationAdapter;
+  // A local attempt may outlive its connection while its request settles.
+  wakeLockPromptAttemptId: string | null;
   promptCancellationRestoreState: {
     activeRunId: string | null;
     chatState: ChatState;
@@ -183,6 +185,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
       chatState: ChatState.Idle,
       sessionLoadError: undefined,
       activePromptAttemptId: null,
+      wakeLockPromptAttemptId: null,
       activeRunId: null,
       pendingCancelPromptAttemptId: null,
       promptCancellationRestoreState: null,
@@ -196,7 +199,15 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
   };
 
   const notify = (sessionId: string, entry: StoreEntry): AcpChatSessionSnapshot => {
-    syncRunWakelock(sessionId, entry.activeRunId !== null);
+    const hasLocalPrompt =
+      entry.wakeLockPromptAttemptId !== null &&
+      (entry.activePromptAttemptId === entry.wakeLockPromptAttemptId ||
+        (entry.pendingCancelPromptAttemptId === entry.wakeLockPromptAttemptId &&
+          entry.promptCancellationRestoreState?.pendingUserInputRequestIds.size === 0));
+    syncRunWakelock(
+      sessionId,
+      (hasLocalPrompt || entry.activeRunId !== null) && entry.pendingUserInputRequestIds.size === 0
+    );
     const snapshot = snapshotFromEntry(entry);
     entry.lastSnapshot = snapshot;
     const listeners = listenersBySessionId.get(sessionId);
@@ -291,7 +302,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
       return undefined;
     }
 
-    entry.pendingUserInputRequestIds.delete(userInputRequestId);
+    const resolved = entry.pendingUserInputRequestIds.delete(userInputRequestId);
 
     if (
       entry.activePromptAttemptId &&
@@ -302,7 +313,9 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
       return notify(sessionId, entry);
     }
 
-    return snapshotFromEntry(entry);
+    return resolved && entry.pendingUserInputRequestIds.size === 0
+      ? notify(sessionId, entry)
+      : snapshotFromEntry(entry);
   };
 
   const setSessionLoadError: AcpChatSessionActions['setSessionLoadError'] = (
@@ -321,6 +334,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     const entry = getOrCreateEntry(sessionId);
     discardPendingLocalSteerMessages(entry);
     entry.activePromptAttemptId = promptAttemptId;
+    entry.wakeLockPromptAttemptId = promptAttemptId;
     entry.activeRunId = null;
     entry.pendingCancelPromptAttemptId = null;
     entry.promptCancellationRestoreState = null;
@@ -367,6 +381,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
 
     entry.pendingCancelPromptAttemptId = null;
     entry.promptCancellationRestoreState = null;
+    entry.wakeLockPromptAttemptId = null;
     return notify(sessionId, entry);
   };
 
@@ -422,6 +437,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     }
 
     entry.activePromptAttemptId = null;
+    entry.wakeLockPromptAttemptId = null;
     entry.activeRunId = null;
     entry.pendingCancelPromptAttemptId = null;
     entry.promptCancellationRestoreState = null;
@@ -442,6 +458,7 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
     }
 
     entry.activePromptAttemptId = null;
+    entry.wakeLockPromptAttemptId = null;
     entry.activeRunId = null;
     entry.pendingUserInputRequestIds.clear();
     discardPendingLocalSteerMessages(entry);
@@ -556,10 +573,11 @@ function createAcpChatSessionStoreInternal(): AcpChatSessionStoreInternal {
       if (entry.promptCancellationRestoreState) {
         entry.promptCancellationRestoreState.activeRunId = null;
       }
-      if (entry.activeRunId === null) {
+      if (entry.activeRunId === null && entry.wakeLockPromptAttemptId === null) {
         continue;
       }
       entry.activeRunId = null;
+      entry.wakeLockPromptAttemptId = null;
       notify(sessionId, entry);
     }
     clearRunWakelocks();

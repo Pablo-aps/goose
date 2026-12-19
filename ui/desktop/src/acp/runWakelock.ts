@@ -1,11 +1,10 @@
 import { acquireWakelock } from '../utils/wakelock';
 
 /**
- * Holds a wake lock while a session on this window's ACP connection reports an
- * active run.
+ * Holds a wake lock while a local prompt is in flight or an active run is
+ * reported by this window's ACP connection, except while waiting for user input.
  *
- * This covers runs the server starts on this connection without a local
- * submitMessage() call; Live voice delegation is the case today. It does not
+ * This includes runs started by Live voice delegation. It does not
  * cover a session that was already running when it was opened, or a run that
  * survives a reload: the server sends run updates only to the connection that
  * issued the prompt, so this window never hears about those.
