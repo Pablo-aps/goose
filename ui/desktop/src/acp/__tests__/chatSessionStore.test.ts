@@ -729,6 +729,26 @@ describe('acpChatSessionStore', () => {
     expect(window.electron.stopPowerSaveBlocker).toHaveBeenCalledTimes(2);
   });
 
+  it('does not restore a run lease from a cancellation snapshot after connection loss', () => {
+    const currentSessionId = sessionId('session-1');
+    resetRunWakelockForTests();
+    resetWakelockForTests();
+    vi.mocked(window.electron.startPowerSaveBlocker).mockClear();
+    vi.mocked(window.electron.stopPowerSaveBlocker).mockClear();
+
+    acpChatSessionActions.startPromptAttempt(currentSessionId, 'attempt-1');
+    acpChatSessionActions.applyAcpSessionNotification(
+      activeRunNotification(currentSessionId, 'run-1')
+    );
+    acpChatSessionActions.applyPermissionRequest(permissionRequest(currentSessionId, 'tool-1'));
+    acpChatSessionActions.startPromptCancellation(currentSessionId, 'attempt-1');
+    acpChatSessionActions.clearActiveRunIds();
+
+    const restored = acpChatSessionActions.restorePromptCancellation(currentSessionId, 'attempt-1');
+    expect(restored?.activeRunId).toBeNull();
+    expect(window.electron.startPowerSaveBlocker).toHaveBeenCalledTimes(1);
+  });
+
   it('does not re-take a run lease from state left over after a connection drop', () => {
     const currentSessionId = sessionId('session-1');
     resetRunWakelockForTests();
